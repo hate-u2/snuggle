@@ -1,0 +1,17 @@
+# true = /kiss asks first and the other person has to type /cuddle accept
+kiss-needs-accept: false
+# Right-click a stair or bottom slab with an empty hand to sit.
+# auto = only if GSit isn't installed, true, false
+sitting: auto
+# Animate two players who share a bed (CuddleBeds)
+bed-animation: true
+# Seconds before a sofa cuddle switches to the next pose on its own
+pose-seconds: 12
+# Smoothing between ticks on the player's screen. 2 = smooth, 1 = tighter, 0 = old snapping (use if legs shake)
+client-interpolation: 2
+# R6-style follow-through, overshoot and breathing
+follow-through: true
+# Lethal hits between players with a sword, axe, pickaxe, shovel, mace or spear play a kill cutscene
+kill-animations: true
+# How long the body stays afterwards
+body-seconds: 30

@@ -1,0 +1,25 @@
+name: Snuggle
+version: '1.17.0'
+main: me.snuggle.Snuggle
+api-version: '26.3'
+description: Animated kisses and cuddles
+softdepend: [GSit, CuddleBeds]
+commands:
+  kiss:
+    description: Kiss a player, or manage your blocks
+    usage: /kiss <player> [deep] | /kiss block <player> | /kiss unblock <player> | /kiss blocklist
+  cuddle:
+    description: Cuddle a player
+    usage: /cuddle <player> | /cuddle accept | /cuddle pose <lean|nuzzle|smooch|sleepy> | /cuddle stop | /cuddle head
+    aliases: [snuggle]
+  dap:
+    description: Dap up a player
+    usage: /dap <player>
+  pet:
+    description: Pet a player (sit down together for lap pets)
+    usage: /pet <player> | /pet sound <cat|puppy>
+permissions:
+  kiss.use:
+    default: true
+  snuggle.use:
+    default: true
