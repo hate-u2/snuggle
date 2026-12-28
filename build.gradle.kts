@@ -3,7 +3,7 @@ plugins {
 }
 
 group = "me.snuggle"
-version = "1.17.0"
+version = "1.23.0"
 
 repositories {
     mavenCentral()

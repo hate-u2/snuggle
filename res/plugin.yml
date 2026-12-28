@@ -1,5 +1,5 @@
 name: Snuggle
-version: '1.17.0'
+version: '1.23.0'
 main: me.snuggle.Snuggle
 api-version: '26.3'
 description: Animated kisses and cuddles
@@ -18,7 +18,16 @@ commands:
   pet:
     description: Pet a player (sit down together for lap pets)
     usage: /pet <player> | /pet sound <cat|puppy>
+  piggyback:
+    description: Climb onto someone's back
+    usage: /piggyback <player> | /piggyback accept | /piggyback off
+  snuggletest:
+    description: Preview animations without a second player
+    usage: /snuggletest <name|all|stop> [player for 2nd skin]
+    permission: snuggle.test
 permissions:
+  snuggle.test:
+    default: op
   kiss.use:
     default: true
   snuggle.use:

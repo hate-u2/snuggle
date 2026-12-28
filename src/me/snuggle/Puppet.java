@@ -20,6 +20,8 @@ public final class Puppet {
     private final ItemDisplay[] parts = new ItemDisplay[Rig.Part.values().length];
     private final Vector3f anchor;
     private boolean first = true;
+    // legs are never smoothed by the client, so they're held back here to stay in step with the rest
+    private final java.util.ArrayDeque<Rig.Joint[]> history = new java.util.ArrayDeque<>();
 
     public Puppet(Plugin plugin, Player owner, Location anchor, boolean hideOwnHead) {
         this.anchor = new Vector3f((float) anchor.getX(), (float) anchor.getY(), (float) anchor.getZ());
@@ -57,14 +59,19 @@ public final class Puppet {
 
     public void pose(Pose pose, Vector3f feet, float yaw, int interpolation) {
         Rig.Joint[] joints = Rig.solve(pose, feet, yaw);
+        // a client blending over N ticks trails the server by about N - 1
+        history.addLast(joints);
+        while (history.size() > Math.max(1, interpolation)) history.removeFirst();
+        Rig.Joint[] delayed = history.peekFirst();
         for (Rig.Part part : Rig.Part.values()) {
             ItemDisplay d = parts[part.ordinal()];
             if (!d.isValid()) continue;
-            Rig.Joint j = joints[part.ordinal()];
+            boolean leg = part == Rig.Part.RIGHT_LEG || part == Rig.Part.LEFT_LEG;
+            Rig.Joint j = (leg ? delayed : joints)[part.ordinal()];
             Vector3f t = new Vector3f(j.pos()).sub(anchor);
             t.y += part.offset;
             d.setInterpolationDelay(0);
-            d.setInterpolationDuration(first ? 0 : interpolation);
+            d.setInterpolationDuration(first || leg ? 0 : interpolation);
             d.setTransformation(new Transformation(t, j.rot(), new Vector3f(1, 1, 1), new Quaternionf()));
             if (first) {
                 d.setVisibleByDefault(true);
@@ -72,6 +79,11 @@ public final class Puppet {
             }
         }
         first = false;
+    }
+
+    /** Makes every part a passenger, so it follows that entity smoothly. */
+    public void mount(org.bukkit.entity.Entity vehicle) {
+        for (ItemDisplay d : parts) if (d != null) vehicle.addPassenger(d);
     }
 
     public void remove() {

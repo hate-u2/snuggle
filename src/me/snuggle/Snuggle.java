@@ -47,13 +47,23 @@ public final class Snuggle extends JavaPlugin implements Listener {
         float yaw;
         int side = 1;
         Motion motion;
+        Pose shown, fadeFrom;   // for gliding between sofa poses
+        String style;
+        int fade;
         float turn;             // how far the player was facing away from the meeting direction
+        // only for people who joined a bed cuddle from a neighbouring bed
+        int column, level;      // beds-worth of spacing to the couple's right (+) or left (-); 1 = lying on top
+        int joined;             // scene age when they joined
+        int role;               // place in a wall pile, see WallCuddle
     }
 
     private static final class Scene {
         Kind kind;
-        final Actor[] actors = {new Actor(), new Actor()};
+        Actor[] actors = {new Actor(), new Actor()};   // 0 and 1 are the couple, bed scenes can grow to 6
         int age;
+        int wallSide;           // 0 = lying pile, otherwise which way the lap sleeper stretches
+        boolean wide;           // bed scenes: there's a second bed on that side
+        Vector3f wallSeat;      // where the one against the wall sits
         float walk;
         String style = Anims.CUDDLES[0];
         boolean chosen;
@@ -74,6 +84,8 @@ public final class Snuggle extends JavaPlugin implements Listener {
     private NamespacedKey puppyKey;       // set on players who'd rather be a puppy than purr
     private int clock;
     private Finisher finisher;
+    private Preview preview;
+    private Piggyback piggyback;
     private NamespacedKey lockKey;       // walk speed to give back after an animation
 
     @Override
@@ -84,6 +96,12 @@ public final class Snuggle extends JavaPlugin implements Listener {
         loadBlocks();
         lockKey = new NamespacedKey(this, "walkspeed");
         finisher = new Finisher(this);
+        piggyback = new Piggyback(this);
+        Objects.requireNonNull(getCommand("piggyback")).setExecutor(piggyback);
+        getServer().getPluginManager().registerEvents(piggyback, this);
+        preview = new Preview(this);
+        Objects.requireNonNull(getCommand("snuggletest")).setExecutor(preview);
+        getServer().getPluginManager().registerEvents(preview, this);
         getServer().getPluginManager().registerEvents(finisher, this);
         getServer().getPluginManager().registerEvents(this, this);
         getServer().getScheduler().runTaskTimer(this, this::tick, 1L, 1L);
@@ -94,6 +112,8 @@ public final class Snuggle extends JavaPlugin implements Listener {
     @Override
     public void onDisable() {
         if (finisher != null) finisher.shutdown();
+        if (preview != null) preview.shutdown();
+        if (piggyback != null) piggyback.shutdown();
         for (Scene s : new ArrayList<>(scenes)) end(s);
         for (Entity seat : new ArrayList<>(seats)) seat.remove();
         seats.clear();
@@ -145,7 +165,7 @@ public final class Snuggle extends JavaPlugin implements Listener {
             case "accept" -> accept(p);
             case "stop" -> {
                 Scene s = inScene.get(p.getUniqueId());
-                if (s != null) end(s);
+                if (s != null) leave(s, p);
             }
             case "head" -> {
                 boolean hidden = hideHead.add(p.getUniqueId()) || !hideHead.remove(p.getUniqueId());
@@ -207,7 +227,17 @@ public final class Snuggle extends JavaPlugin implements Listener {
         return options;
     }
 
-    private boolean blocked(Player a, Player b) {
+    boolean busy(Player p) { return inScene.containsKey(p.getUniqueId()) || finisher.busy(p); }
+
+    boolean hidesHead(Player p) { return hideHead.contains(p.getUniqueId()); }
+
+    void show(Player p) {
+        p.setInvisible(false);
+        p.getPersistentDataContainer().remove(hiddenKey);
+        sendGear(p, true);
+    }
+
+    boolean blocked(Player a, Player b) {
         return blocks.getOrDefault(a.getUniqueId(), Set.of()).contains(b.getUniqueId())
                 || blocks.getOrDefault(b.getUniqueId(), Set.of()).contains(a.getUniqueId());
     }
@@ -383,8 +413,14 @@ public final class Snuggle extends JavaPlugin implements Listener {
             boolean changed = set.add(o.getUniqueId());
             msg(p, n + (changed ? " can no longer kiss you." : " is already blocked."),
                     changed ? NamedTextColor.GREEN : NamedTextColor.YELLOW);
+            if (o.getPlayer() != null && piggyback.involved(o.getPlayer())) piggyback.release(p);
             Scene s = inScene.get(p.getUniqueId());
-            if (s != null && s == inScene.get(o.getUniqueId())) end(s);
+            if (s != null && s == inScene.get(o.getUniqueId())) {
+                // if the blocked one only joined the group, just they leave
+                boolean coupleMember = s.actors[0].player.getUniqueId().equals(o.getUniqueId())
+                        || s.actors[1].player.getUniqueId().equals(o.getUniqueId());
+                leave(s, coupleMember ? p : o.getPlayer());
+            }
         } else {
             boolean changed = set.remove(o.getUniqueId());
             msg(p, n + (changed ? " can kiss you again." : " isn't blocked."),
@@ -590,15 +626,14 @@ public final class Snuggle extends JavaPlugin implements Listener {
     }
 
     private void launch(Scene s) {
+        for (Actor actor : s.actors)
+            if (piggyback.involved(actor.player)) {
+                msg(s.actors[0].player, "Hop off the piggyback first.", NamedTextColor.RED);
+                return;
+            }
         Vector3f c = new Vector3f(s.actors[0].feet).add(s.actors[1].feet).mul(0.5f);
         Location anchor = new Location(s.actors[0].player.getWorld(), c.x, c.y + 1.2, c.z);
-        for (Actor actor : s.actors) {
-            Player p = actor.player;
-            actor.start = p.getLocation();
-            actor.motion = new Motion();
-            actor.puppet = new Puppet(this, p, anchor, hideHead.contains(p.getUniqueId()));
-            inScene.put(p.getUniqueId(), s);
-        }
+        for (Actor actor : s.actors) attach(s, actor, anchor);
         scenes.add(s);
         render(s);
         for (Actor actor : s.actors) hide(actor.player);
@@ -609,14 +644,22 @@ public final class Snuggle extends JavaPlugin implements Listener {
                 actor.player.sendActionBar(Component.text("Press F5 to watch. Sneak to let go.", NamedTextColor.GRAY));
     }
 
-    private void hide(Player p) {
+    private void attach(Scene s, Actor actor, Location anchor) {
+        Player p = actor.player;
+        actor.start = p.getLocation();
+        actor.motion = new Motion();
+        actor.puppet = new Puppet(this, p, anchor, hideHead.contains(p.getUniqueId()));
+        inScene.put(p.getUniqueId(), s);
+    }
+
+    void hide(Player p) {
         p.getPersistentDataContainer().set(hiddenKey, PersistentDataType.BYTE, (byte) 1);
         p.setInvisible(true);
         sendGear(p, false);
     }
 
     /** Invisibility doesn't hide armour or held items, so blank them for viewers. Nothing is really removed. */
-    private void sendGear(Player p, boolean show) {
+    void sendGear(Player p, boolean show) {
         EntityEquipment eq = p.getEquipment();
         if (eq == null) return;
         Map<EquipmentSlot, ItemStack> gear = new HashMap<>();
@@ -664,30 +707,55 @@ public final class Snuggle extends JavaPlugin implements Listener {
     }
 
     /** Ends whatever animation a player is in. */
-    void release(Player p) { endFor(p); }
+    void release(Player p) {
+        endFor(p);
+        piggyback.release(p);
+    }
 
     private void end(Scene s) {
         if (!scenes.remove(s)) return;
-        for (Actor actor : s.actors) {
-            Player p = actor.player;
-            inScene.remove(p.getUniqueId());
-            actor.puppet.remove();
-            unlock(p);
-            p.setInvisible(false);
-            p.getPersistentDataContainer().remove(hiddenKey);
-            sendGear(p, true);
+        for (Actor actor : s.actors) detach(actor);
+    }
+
+    private void detach(Actor actor) {
+        Player p = actor.player;
+        inScene.remove(p.getUniqueId());
+        actor.puppet.remove();
+        unlock(p);
+        p.setInvisible(false);
+        p.getPersistentDataContainer().remove(hiddenKey);
+        sendGear(p, true);
+    }
+
+    /** Takes one player out. Someone who joined a group leaves alone; if one of the couple goes, it all ends. */
+    private void leave(Scene s, Player p) {
+        for (int i = 2; i < s.actors.length; i++) {
+            if (!s.actors[i].player.getUniqueId().equals(p.getUniqueId())) continue;
+            detach(s.actors[i]);
+            List<Actor> rest = new ArrayList<>(Arrays.asList(s.actors));
+            rest.remove(i);
+            s.actors = rest.toArray(new Actor[0]);
+            // whoever was lying on the one who left slides down onto the mattress
+            for (Actor top : s.actors) {
+                if (top.level != 1) continue;
+                boolean held = false;
+                for (Actor under : s.actors) held |= under != top && under.column == top.column && under.level == 0;
+                if (!held) top.level = 0;
+            }
+            return;
         }
+        end(s);
     }
 
     private void render(Scene s) {
-        for (int i = 0; i < 2; i++) {
+        for (int i = 0; i < s.actors.length; i++) {
             Actor a = s.actors[i];
             Pose pose = switch (s.kind) {
                 case KISS -> Anims.kiss(i, s.age, s.walk);
                 case DEEP -> Anims.deepKiss(i, s.age, s.walk);
                 case HUG -> Anims.hug(i, s.age, s.walk, s.leave);
                 case SOFA -> Anims.sofa(s.style, i, a.side, s.age);
-                case BED -> Anims.bed(i, a.side, s.age);
+                case BED -> Anims.bed(i < 2 ? i : 0, a.side, s.age);      // joiners are placed below
                 case DAP -> Anims.dap(i, s.age, s.walk, s.bigDap);
                 case PET -> Anims.pet(i, s.age, s.walk, s.leave);
                 case LAP -> Anims.lap(i, a.side, s.age);
@@ -701,35 +769,98 @@ public final class Snuggle extends JavaPlugin implements Listener {
                 pose.turn += a.turn * eased * eased * (3 - 2 * eased);
             }
             // ease from a plain sit into the cuddle, and between cuddle poses
-            if (s.kind == Kind.SOFA && s.age < 16 && !s.style.equals("deep"))
-                pose = Pose.lerp(Anims.sit(s.age, i), pose, s.age / 16f);
+            if (s.kind == Kind.SOFA) {
+                if (a.style != null && !a.style.equals(s.style)) {
+                    a.fadeFrom = a.shown;
+                    a.fade = 0;
+                }
+                a.style = s.style;
+                if (a.fadeFrom != null) {
+                    float k = Math.min(1, ++a.fade / 20f);
+                    pose = Pose.lerp(a.fadeFrom, pose, k * k * (3 - 2 * k));
+                    if (k >= 1) a.fadeFrom = null;
+                } else if (s.age < 20 && a.shown == null) {
+                    a.fadeFrom = Anims.sit(s.age, i);       // first time: glide out of a plain sit
+                    a.fade = 0;
+                }
+                if (a.shown == null && a.fadeFrom != null) pose = a.fadeFrom.copy();
+                a.shown = pose.copy();
+            }
             if (getConfig().getBoolean("follow-through", true)) {
                 boolean lying = s.kind == Kind.BED || s.kind == Kind.LAP;
                 pose = a.motion.step(pose, s.kind == Kind.DAP ? 1.8f : 1f, !lying, clock, i);
             }
+            Vector3f feet = a.feet;
+            float yaw = a.yaw;
+            if (s.wallSide != 0) {
+                // everyone starts flat in their own bed, then sits up or shuffles into place
+                boolean shoulder = false;
+                for (Actor other : s.actors) shoulder |= other.role == 2;
+                WallCuddle.Spot spot = WallCuddle.spot(a.role, s.wallSide, s.wide, shoulder,
+                        s.wallSeat, s.actors[0].yaw, s.age);
+                float k = ease((s.age - a.joined) / 45f);
+                Pose flat = flat();
+                Vector3f home = a.role == 1 ? s.actors[0].feet : a.feet;
+                float homeYaw = s.actors[0].yaw;
+                pose = Pose.lerp(flat, spot.pose(), k);
+                feet = new Vector3f(home).lerp(spot.feet(), k);
+                yaw = homeYaw + (spot.yaw() - homeYaw) * k;
+            } else if (s.kind == Kind.BED && i >= 2) {
+                boolean topped = false;
+                for (Actor other : s.actors) topped |= other.column == a.column && other.level == 1;
+                WallCuddle.Spot spot = Groups.bed(a.column, a.level, topped, s.actors[0].feet, s.actors[0].yaw, s.age);
+                float k = ease((s.age - a.joined) / 40f);
+                Pose from = flat();
+                Vector3f home = a.feet;
+                float homeYaw = s.actors[0].yaw;
+                if (a.level == 1) {                 // climbs on from just above, never tips upright
+                    from = spot.pose().copy();
+                    from.y += 0.3f;
+                    home = spot.feet();
+                    homeYaw = spot.yaw();
+                }
+                pose = Pose.lerp(from, spot.pose(), k);
+                feet = new Vector3f(home).lerp(spot.feet(), k);
+                yaw = homeYaw + (spot.yaw() - homeYaw) * k;
+            }
             // the client blends between ticks; 0 = old snapping behaviour
             int blend = Math.max(0, Math.min(5, getConfig().getInt("client-interpolation", 2)));
-            a.puppet.pose(pose, a.feet, a.yaw, blend);
+            a.puppet.pose(pose, feet, yaw, blend);
         }
     }
 
+    private static float ease(float t) {
+        float k = Math.max(0, Math.min(1, t));
+        return k * k * (3 - 2 * k);
+    }
+
+    private static Pose flat() {
+        Pose p = new Pose();
+        p.y = 0;
+        p.pitch = 90;
+        return p;
+    }
+
     private boolean stillValid(Scene s) {
-        for (Actor a : s.actors) {
-            Player p = a.player;
-            if (!p.isOnline() || p.isDead() || !p.getWorld().equals(a.start.getWorld())
-                    || p.getGameMode() == GameMode.SPECTATOR) return false;
-            if (s.kind == Kind.BED) {
-                if (!p.isSleeping() || p.getLocation().distanceSquared(a.start) > 1) return false;
-            } else if (p.getLocation().distanceSquared(a.start) > 0.5) {
-                return false;
-            }
-            if ((s.kind == Kind.SOFA || s.kind == Kind.LAP) && !seated(p)) return false;
-        }
-        return true;
+        // people who joined from another bed drop out on their own
+        for (int i = s.actors.length - 1; i >= 2; i--)
+            if (!actorValid(s, s.actors[i])) leave(s, s.actors[i].player);
+        return actorValid(s, s.actors[0]) && actorValid(s, s.actors[1]);
+    }
+
+    private boolean actorValid(Scene s, Actor a) {
+        Player p = a.player;
+        if (!p.isOnline() || p.isDead() || !p.getWorld().equals(a.start.getWorld())
+                || p.getGameMode() == GameMode.SPECTATOR) return false;
+        if (s.kind == Kind.BED) return p.isSleeping() && p.getLocation().distanceSquared(a.start) <= 1;
+        if (p.getLocation().distanceSquared(a.start) > 0.5) return false;
+        return s.kind != Kind.SOFA && s.kind != Kind.LAP || seated(p);
     }
 
     private void tick() {
         clock++;
+        preview.tick();
+        piggyback.tick();
         for (Scene s : new ArrayList<>(scenes)) {
             if (!stillValid(s)) { end(s); continue; }
             s.age++;
@@ -757,7 +888,10 @@ public final class Snuggle extends JavaPlugin implements Listener {
                 s.age = 0;
             }
         }
-        if (clock % 10 == 0 && getConfig().getBoolean("bed-animation", true)) findBedPairs();
+        if (clock % 10 == 0 && getConfig().getBoolean("bed-animation", true)) {
+            findBedPairs();
+            if (getConfig().getBoolean("group-cuddles", true)) growBedGroups();
+        }
     }
 
     private static Location between(Scene s, double height) {
@@ -891,14 +1025,135 @@ public final class Snuggle extends JavaPlugin implements Listener {
             actor.feet = new Vector3f(block.getX() + 0.5f - head.getModX() * 0.45f, block.getY() + 0.69f,
                     block.getZ() + 0.5f - head.getModZ() * 0.45f);
         }
+        s.actors[1].role = 1;
+        if (getConfig().getBoolean("wall-cuddles", true)
+                && block.getRelative(head).getRelative(BlockFace.UP).getType().isSolid()) {
+            int rx = Math.round(right.x), rz = Math.round(right.z);
+            boolean onRight = sameBed(block.getRelative(rx, 0, rz), head);
+            boolean onLeft = sameBed(block.getRelative(-rx, 0, -rz), head);
+            s.wallSide = !onRight && onLeft ? -1 : 1;
+            s.wide = onRight || onLeft;
+            s.wallSeat = new Vector3f(s.actors[0].feet);
+            // at the end of a row of three, sit in the middle bed so there's room on both sides
+            if (onRight != onLeft) {
+                int dir = onRight ? 1 : -1;
+                if (sameBed(block.getRelative(rx * 2 * dir, 0, rz * 2 * dir), head)
+                        && block.getRelative(rx * dir, 0, rz * dir).getRelative(head).getRelative(BlockFace.UP)
+                        .getType().isSolid()) {
+                    s.wallSeat.add(rx * dir, 0, rz * dir);
+                    s.wallSide = 1;
+                }
+            }
+        }
         launch(s);
+    }
+
+    private static boolean sameBed(Block b, BlockFace head) {
+        return b.getBlockData() instanceof Bed other && other.getFacing() == head && other.getPart() == Bed.Part.HEAD;
+    }
+
+    // ------------------------------------------------------------ bed groups
+
+    private static final int MAX_GROUP = 6;
+
+    /** Lets sleepers in beds next to a couple join in, up to six people. */
+    private void growBedGroups() {
+        for (Scene s : new ArrayList<>(scenes)) {
+            if (s.kind != Kind.BED || !scenes.contains(s)) continue;
+            // two passes: the bed right next door first, then the one beyond it
+            for (int distance = 1; distance <= 2; distance++) {
+                for (Player p : Bukkit.getOnlinePlayers()) {
+                    if (s.actors.length >= MAX_GROUP) break;
+                    Scene other = inScene.get(p.getUniqueId());
+                    if (other == s || Math.abs(bedOffset(s, p)) != distance) continue;
+                    if (other == null) {
+                        if (!p.isInvisible() && !p.hasPotionEffect(PotionEffectType.INVISIBILITY)) join(s, p);
+                    } else if (other.kind == Kind.BED && other.actors.length == 2 && s.actors.length <= MAX_GROUP - 2
+                            && welcome(s, other.actors[0].player) && welcome(s, other.actors[1].player)
+                            && canReach(s, bedOffset(s, p))) {
+                        // a second couple next door: both of them move over
+                        Player a = other.actors[0].player, b = other.actors[1].player;
+                        end(other);
+                        join(s, a);
+                        join(s, b);
+                    }
+                }
+            }
+        }
+    }
+
+    /** The head half of the bed someone is sleeping in, or null. */
+    private static Block headOfBed(Player p) {
+        if (!p.isSleeping()) return null;
+        Block block = p.getLocation().getBlock();
+        if (!(block.getBlockData() instanceof Bed bed)) return null;
+        return bed.getPart() == Bed.Part.FOOT ? block.getRelative(bed.getFacing()) : block;
+    }
+
+    /** Beds between p and the couple: + if the couple is on p's right, - on p's left, 0 if not side by side. */
+    private static int bedOffset(Scene s, Player p) {
+        Block couple = headOfBed(s.actors[0].player), mine = headOfBed(p);
+        if (couple == null || mine == null || !couple.getWorld().equals(mine.getWorld())
+                || couple.getY() != mine.getY()) return 0;
+        BlockFace head = ((Bed) couple.getBlockData()).getFacing();
+        if (((Bed) mine.getBlockData()).getFacing() != head) return 0;
+        int dx = couple.getX() - mine.getX(), dz = couple.getZ() - mine.getZ();
+        if (dx * head.getModX() + dz * head.getModZ() != 0) return 0;
+        // lying feet-first away from the headboard, this is the sleeper's right hand side
+        return dx * head.getModZ() - dz * head.getModX();
+    }
+
+    private boolean welcome(Scene s, Player p) {
+        for (Actor a : s.actors) if (blocked(a.player, p)) return false;
+        return true;
+    }
+
+    /** How many joiners lie in that column (positive = the couple's right). */
+    private static int inColumn(Scene s, int column) {
+        int n = 0;
+        for (int i = 2; i < s.actors.length; i++) if (s.actors[i].column == column) n++;
+        return n;
+    }
+
+    /** No gaps: the bed beyond next door only counts if someone is cuddled in between. */
+    private static boolean canReach(Scene s, int offset) {
+        return Math.abs(offset) == 1 || inColumn(s, -Integer.signum(offset)) > 0;
+    }
+
+    private void join(Scene s, Player p) {
+        int offset = bedOffset(s, p);
+        if (offset == 0 || s.actors.length >= MAX_GROUP || !welcome(s, p) || !canReach(s, offset)) return;
+        // offset is where the couple is seen from p, so p's column is the other way round
+        int column = -offset;
+        if (s.wallSide == 0 && inColumn(s, column) >= 2) return;
+        Block block = headOfBed(p);
+        BlockFace head = ((Bed) block.getBlockData()).getFacing();
+        Actor actor = new Actor();
+        actor.player = p;
+        actor.column = column;
+        actor.level = inColumn(s, column);
+        actor.joined = s.age;
+        actor.role = 2;                     // lowest free place in a wall pile
+        for (boolean taken = true; taken; ) {
+            taken = false;
+            for (Actor other : s.actors) taken |= other.role == actor.role;
+            if (taken) actor.role++;
+        }
+        actor.yaw = yawOf(head.getOppositeFace());
+        actor.feet = new Vector3f(block.getX() + 0.5f - head.getModX() * 0.45f, block.getY() + 0.69f,
+                block.getZ() + 0.5f - head.getModZ() * 0.45f);
+        attach(s, actor, between(s, 1.2));
+        s.actors = Arrays.copyOf(s.actors, s.actors.length + 1);
+        s.actors[s.actors.length - 1] = actor;
+        render(s);
+        hide(p);
     }
 
     // ------------------------------------------------------------ cleanup
 
     private void endFor(Entity e) {
         Scene s = inScene.get(e.getUniqueId());
-        if (s != null) end(s);
+        if (s != null && e instanceof Player p) leave(s, p);
     }
 
     @EventHandler(ignoreCancelled = true)
@@ -909,7 +1164,7 @@ public final class Snuggle extends JavaPlugin implements Listener {
         Scene s = inScene.get(e.getPlayer().getUniqueId());
         // bed and seat plugins nudge players around; only a real trip ends the scene
         if (s != null && (e.getTo().getWorld() != e.getFrom().getWorld() || e.getTo().distanceSquared(e.getFrom()) > 1))
-            end(s);
+            leave(s, e.getPlayer());
     }
 
     @EventHandler

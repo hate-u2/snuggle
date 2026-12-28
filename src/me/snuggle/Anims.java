@@ -25,6 +25,21 @@ public final class Anims {
 
     private static float wave(float t, float period) { return (float) Math.sin(t / period * Math.PI * 2); }
 
+    /** Tiny drifting motion on head and arms. The periods don't line up, so the loop never shows. */
+    private static void life(Pose p, float t, int actor, float amount) {
+        p.headSide += amount * (1.3f * wave(t + actor * 41, 137) + 0.7f * wave(t + actor * 29, 211));
+        p.headDown += amount * 0.9f * wave(t + actor * 13, 173);
+        p.rArm += amount * 0.8f * wave(t + actor * 7, 97);
+        p.lArm += amount * 0.8f * wave(t + actor * 7 + 31, 113);
+    }
+
+    /** A slow, affectionate squeeze every few seconds: 0 -> 1 -> 0. */
+    private static float squeeze(float t) {
+        if (t < 50) return 0;
+        float c = (t - 50) % 130;
+        return span(c, 0, 16) - span(c, 24, 50);
+    }
+
     private static Pose stand() {
         Pose p = new Pose();
         p.rOut = p.lOut = 2;
@@ -92,6 +107,12 @@ public final class Anims {
         p = Pose.lerp(p, hold, span(t, 30, 48) - span(t, 74, 90));
         float wind = bump(t, 22, 36);
         p.lean -= 4 * wind; p.headDown += (actor == 0 ? -4 : 5) * wind;
+        p.headSide += 6 * bump(t, 24, 50);                  // the head tilts before the body arrives
+        p.lArm *= 1 - 0.06f * bump(t, 30, 60);              // hands don't move as a matched pair
+        float shy = span(t, 74, 84) - span(t, 92, 104);     // bashful little look down after
+        p.headDown += (actor == 0 ? 7 : 11) * shy;
+        p.headSide += (actor == 0 ? -5 : 8) * shy;
+        life(p, t, actor, 0.6f);
         walk(p, t, walk, 92);
         return p;
     }
@@ -131,6 +152,9 @@ public final class Anims {
         // one slow extra press at the bottom of the dip
         float press = span(t, 76, 88) - span(t, 92, 104);
         if (actor == 0) p.lean += 4 * press; else p.lean -= 3 * press;
+        float shy = span(t, 128, 138) - span(t, 142, 156);
+        p.headDown += 9 * shy; p.headSide += (actor == 0 ? -6 : 8) * shy;
+        life(p, t, actor, 0.4f);
         walk(p, t, walk, 142);
         return p;
     }
@@ -190,6 +214,12 @@ public final class Anims {
             }
             default -> p.headSide += s * slow * 2;
         }
+        if (!style.equals("deep")) {
+            life(p, t, actor, 1);
+            float hold = squeeze(t);
+            if (holder) { nearOut -= 4 * hold; p.headDown += 4 * hold; }
+            else { p.side += s * 3 * hold; p.headSide += s * 4 * hold; p.headDown += 3 * hold; }
+        }
         if (s > 0) { p.rArm = nearArm; p.rOut = nearOut; p.rBack = nearBack; p.rDrop = nearDrop; }
         else       { p.lArm = nearArm; p.lOut = nearOut; p.lBack = nearBack; p.lDrop = nearDrop; }
         return p;
@@ -210,8 +240,15 @@ public final class Anims {
         held.rOut = held.lOut = actor == 0 ? 1 : 4;
         held.rWrap = held.lWrap = actor == 0 ? 33 : 39;
         held.rSpread = held.lSpread = 0.09f;    // hands meet behind the other's back
-        float arms = span(t, walkTicks(walk) - 6, walkTicks(walk) + 8) - span(t, leave, leave + 8);
+        float arms = span(t, walkTicks(walk) - 6, walkTicks(walk) + 8) - span(t, leave, leave + 13);
         p = Pose.lerp(p, held, Math.max(0, arms));
+        float late = Math.max(0, span(t, walkTicks(walk) - 2, walkTicks(walk) + 13) - span(t, leave + 3, leave + 17));
+        p.lArm = held.lArm * late; p.lWrap = held.lWrap * late;      // second arm closes a beat later
+        float hold = squeeze(t) * late;
+        p.rWrap += 3 * hold; p.lWrap += 3 * hold; p.lean += 2.5f * hold;
+        p.headDown += 4 * hold; p.headSide += 4 * hold;
+        p.headTurn += 3 * wave(t, 46) * hold;                        // little nuzzle
+        life(p, t, actor, 0.8f * late);
         float open = bump(t, walkTicks(walk) - 12, walkTicks(walk) + 8);
         p.rOut += 32 * open; p.lOut += 32 * open;
         p.rArm += 18 * open; p.lArm += 18 * open;
@@ -267,7 +304,7 @@ public final class Anims {
     public static Pose pet(int actor, float t, float walk, float leave) {
         Pose p = stand();
         Pose held = stand();
-        float k = Math.max(0, span(t, 28, 40) - span(t, leave, leave + 10));
+        float k = Math.max(0, span(t, 28, 40) - span(t, leave, leave + 15));
         float stroke = wave(t, 18);
         if (actor == 0) {
             held.lean = 5; held.headDown = 8;
@@ -278,7 +315,12 @@ public final class Anims {
         }
         p = Pose.lerp(p, held, k);
         if (actor == 0) { p.rOut += 16 * bump(t, 26, 42); p.lean -= 3 * bump(t, 22, 34); }
-        else p.headDown -= 6 * bump(t, 24, 38);             // peeks up at the hand first
+        else {
+            p.headDown -= 6 * bump(t, 24, 38);              // peeks up at the hand first
+            float happy = squeeze(t) * k;                   // presses up into the hand with a wiggle
+            p.headDown -= 5 * happy; p.headSide += 6 * wave(t, 14) * happy; p.side += 2 * wave(t, 14) * happy;
+        }
+        life(p, t, actor, 0.7f * k);
         walk(p, t, walk, leave + 6);
         return p;
     }
@@ -299,6 +341,7 @@ public final class Anims {
                 p.lArm = 46; p.lOut = 10; p.lSpread = 0.06f;
                 p.rArm = pet; p.rWrap = petIn;
             }
+            life(p, t, actor, 0.7f);
             return p;
         }
         Pose p = new Pose();
@@ -308,6 +351,8 @@ public final class Anims {
         p.headSide = 2 * stroke * s;
         p.rArm = p.lArm = 14; p.rWrap = p.lWrap = 16;   // hands on their tummy
         p.rLeg = -8; p.lLeg = -7;
+        life(p, t, actor, 0.5f);
+        p.headDown -= 4 * squeeze(t);                   // tips their head up into the strokes
         return p;
     }
 
@@ -325,6 +370,10 @@ public final class Anims {
             p.rArm = 22; p.rOut = -24; p.rBack = -0.1f;
             p.lArm = 19; p.lOut = -10; p.lBack = -0.1f; p.lDrop = 0.16f;
             p.rLegOut = p.lLegOut = 3;
+            float hold = squeeze(t);                    // sleepy squeeze and a slow back stroke
+            p.rArm += 3 * hold; p.rOut -= 3 * hold; p.headDown += 3 * hold;
+            p.lArm += 2.5f * wave(t, 64) * hold;
+            p.headSide += 1.5f * s * wave(t, 157);
         } else {                                        // face down on their chest (yaw is turned round)
             p.pitch = -90;
             p.y = 0.16f + 0.008f * breathe;
@@ -338,7 +387,144 @@ public final class Anims {
             p.rBack = p.lBack = -0.11f;             // limbs rest down on them; head and torso stay put
             p.legBack = -0.09f;
             p.rLegOut = 2; p.lLegOut = 9;
+            float nuzzle = squeeze(t + 65);             // answers between the other one's squeezes
+            p.headTurn += 4 * s * wave(t, 34) * nuzzle;
+            p.rArm += 3 * nuzzle;
         }
         return p;
+    }
+
+    /**
+     * Someone from a neighbouring bed: rolls onto their side, scoots over and drapes an arm and leg across.
+     * toward = +1 if the couple is on their right, -1 if on their left.
+     */
+    public static Pose bedJoin(int toward, float shift, float t, float since) {
+        Pose from = new Pose();                         // lying on their back in their own bed
+        from.y = 0;
+        from.pitch = 90;
+
+        Pose p = from.copy();
+        float breathe = wave(t, 90);
+        p.x = shift * toward;
+        p.y = 0.12f + 0.008f * breathe;
+        p.roll = -78 * toward;                          // onto their side, facing the others
+        p.lean = -5 - breathe;
+        p.headDown = 10;
+        boolean leftOnTop = toward > 0;
+        float over = 70 + 2 * wave(t, 130), under = 15;
+        p.lArm = leftOnTop ? over : under;
+        p.rArm = leftOnTop ? under : over;
+        p.lLeg = leftOnTop ? 22 : 6;
+        p.rLeg = leftOnTop ? 6 : 22;
+
+        life(p, t, 2 + (toward > 0 ? 0 : 1), 0.8f);
+        float hold = squeeze(t + 30);
+        p.lean -= 2 * hold; p.headDown += 4 * hold;
+
+        Pose out = Pose.lerp(from, p, span(since, 0, 34));
+        float armIn = span(since, 14, 46);              // the arm comes over once they've rolled
+        float lift = 14 * bump(since, 14, 46);
+        if (leftOnTop) out.lArm = p.lArm * armIn + lift; else out.rArm = p.rArm * armIn + lift;
+        out.headDown = p.headDown * span(since, 24, 54);    // head settles last
+        return out;
+    }
+
+    // ---------------------------------------------------------------- against the wall
+
+    public static Pose wallSitter(int side, boolean shoulderTaken, float t) {
+        Pose p = new Pose();
+        p.y = 0;
+        p.rLeg = p.lLeg = 88; p.rLegOut = p.lLegOut = 4;
+        p.lean = -10 + 0.8f * wave(t, 90);
+        p.headDown = 16 + 3 * wave(t, 160);             // dozing off
+        p.headSide = shoulderTaken ? -9 * side : 4 * side;
+        float stroke = wave(t, 48);
+        float lapArm = 60 + 5 * stroke, lapWrap = 16 + 8 * stroke;      // slow hair strokes
+        float nearArm = shoulderTaken ? 0 : 38, nearOut = shoulderTaken ? 72 : 0;
+        float back = shoulderTaken ? 0.14f : 0, drop = shoulderTaken ? 0.12f : 0;
+        float nearWrap = shoulderTaken ? 0 : 24;
+        if (side > 0) {
+            p.rArm = lapArm; p.rWrap = lapWrap;
+            p.lArm = nearArm; p.lOut = nearOut; p.lBack = back; p.lDrop = drop; p.lWrap = nearWrap;
+        } else {
+            p.lArm = lapArm; p.lWrap = lapWrap;
+            p.rArm = nearArm; p.rOut = nearOut; p.rBack = back; p.rDrop = drop; p.rWrap = nearWrap;
+        }
+        life(p, t, 0, 0.5f);
+        return p;
+    }
+
+    public static Pose wallLap(int side, float t) {
+        Pose p = new Pose();
+        p.pitch = 81; p.y = 0.02f;                      // head end raised onto the lap
+        p.lean = 3 + 0.6f * wave(t + 20, 80);
+        p.headTurn = 16 * side; p.headDown = 8;
+        p.rArm = p.lArm = 14; p.rWrap = p.lWrap = 16;
+        p.rLeg = 9; p.lLeg = 11;
+        life(p, t, 1, 0.6f);
+        return p;
+    }
+
+    public static Pose wallShoulder(int side, float t) {
+        Pose p = new Pose();
+        p.y = 0;
+        p.rLeg = p.lLeg = 87; p.rLegOut = 3; p.lLegOut = 7;
+        p.lean = -9 + 0.8f * wave(t + 45, 90);
+        p.side = 13 * side; p.headSide = 15 * side; p.headDown = 17;
+        p.rArm = p.lArm = 30; p.rWrap = p.lWrap = 16;
+        life(p, t, 2, 0.5f);
+        return p;
+    }
+
+    /** Lying on their back beside the group, head tipped in, one arm hugging across. */
+    public static Pose bedSide(int toward, float t, int column) {
+        Pose p = new Pose();
+        p.y = 0; p.pitch = 90;
+        p.headSide = 15 * toward; p.headTurn = 24 * toward; p.headDown = 7;
+        float breathe = wave(t + column * 31, 90);
+        float over = (column == 1 ? 40 : 27) + 1.5f * breathe;     // the couple is taller than one person
+        float out = 50 + 2 * wave(t + column * 17, 150);           // slow rubbing
+        if (toward > 0) { p.rArm = over; p.rOut = out; p.lArm = 5; p.lOut = 6; p.lLeg = 7; }
+        else { p.lArm = over; p.lOut = out; p.rArm = 5; p.rOut = 6; p.rLeg = 7; }
+        p.rLegOut = p.lLegOut = 3;
+        life(p, t, 2 + column, 0.6f);
+        return p;
+    }
+
+    // ---------------------------------------------------------------- piggyback
+
+    public static final int CLIMB_TICKS = 30;
+
+    /** The rider, placed around the carrier's feet: a hop up from behind, then a sleepy cling. */
+    public static Pose piggyback(float t) {
+        Pose ride = new Pose();
+        float breathe = wave(t, 84);
+        ride.f = -0.38f; ride.x = 0.23f; ride.y = 0.78f + 0.008f * breathe;
+        ride.lean = 9 + 0.8f * breathe;
+        ride.rArm = 82; ride.lArm = 76; ride.rWrap = 14; ride.lWrap = 24;      // round their shoulders
+        ride.rSpread = ride.lSpread = 0.07f;
+        ride.rLeg = 68; ride.lLeg = 64; ride.rLegOut = ride.lLegOut = 24;     // round their waist
+        float dozing = span(t, 300, 380);                                   // gets sleepier if left alone
+        ride.headSide = -9 - 5 * dozing; ride.headDown = 9 + 8 * dozing;
+        float nuzzle = squeeze(t);
+        ride.headTurn = -8 + 7 * wave(t, 30) * nuzzle;
+        ride.lean += 2 * nuzzle;
+        life(ride, t, 1, 0.8f);
+        if (t >= CLIMB_TICKS) return ride;
+
+        Pose behind = new Pose();
+        behind.f = -0.75f; behind.x = 0.1f;
+        Pose out = Pose.lerp(behind, ride, span(t, 8, CLIMB_TICKS - 2));
+        float crouch = bump(t, 0, 11);
+        out.y -= 0.14f * crouch;
+        out.lean += 18 * crouch;
+        out.y += 0.24f * bump(t, 9, CLIMB_TICKS);                           // the hop
+        float reach = span(t, 3, 16);
+        out.rArm = ride.rArm * reach + 25 * bump(t, 8, 22);
+        out.lArm = ride.lArm * reach + 25 * bump(t, 10, 24);
+        float legs = span(t, 15, CLIMB_TICKS);                              // legs wrap last
+        out.rLeg = ride.rLeg * legs; out.lLeg = ride.lLeg * legs;
+        out.rLegOut = ride.rLegOut * legs; out.lLegOut = ride.lLegOut * legs;
+        return out;
     }
 }

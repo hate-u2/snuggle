@@ -5,13 +5,19 @@ kiss-needs-accept: false
 sitting: auto
 # Animate two players who share a bed (CuddleBeds)
 bed-animation: true
+# Sleepers in the beds next to a couple cuddle in too (up to 6 people)
+group-cuddles: true
+# With a solid block behind the headboard, one sits up against it and the others rest on them
+wall-cuddles: true
 # Seconds before a sofa cuddle switches to the next pose on its own
 pose-seconds: 12
-# Smoothing between ticks on the player's screen. 2 = smooth, 1 = tighter, 0 = old snapping (use if legs shake)
+# Smoothing between ticks on the player's screen (legs are never smoothed). 2 = smooth, 1 = tighter, 0 = old snapping
 client-interpolation: 2
 # R6-style follow-through, overshoot and breathing
 follow-through: true
 # Lethal hits between players with a sword, axe, pickaxe, shovel, mace or spear play a kill cutscene
 kill-animations: true
+# How fast kill cutscenes play. 1 = the old speed
+kill-speed: 2.2
 # How long the body stays afterwards
 body-seconds: 30

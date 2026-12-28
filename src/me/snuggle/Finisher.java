@@ -35,7 +35,9 @@ final class Finisher implements Listener {
     private static final class Cut {
         Player killer, victim;
         boolean over;
-        int age;
+        int age;                 // frame of the plan being shown
+        int ticks, freeze;       // real ticks so far, and ticks left of the little pause on a hit
+        float clock;             // age before rounding
         Weapon style;
         From from;
         Timeline plan;
@@ -225,7 +227,8 @@ final class Finisher implements Listener {
         for (Cut c : new ArrayList<>(cuts)) {
             if (c.camera == null) continue;          // not begun yet
             if (!c.killer.isOnline() || !c.victim.isOnline()) { finish(c, true); continue; }
-            c.age++;
+            c.ticks++;
+            advance(c);
             if (c.age >= c.plan.frames.length) { finish(c, true); continue; }
             render(c);
             Location view = shot(c, c.age);
@@ -234,9 +237,28 @@ final class Finisher implements Listener {
             c.camera.setTeleportDuration(shake == 0 ? 3 : 1);      // smoothing would swallow the shake
             c.camera.teleport(view);
             for (Player p : new Player[]{c.killer, c.victim})
-                if (c.age >= 2 && p.getGameMode() == GameMode.SPECTATOR && p.getSpectatorTarget() != c.camera)
+                if (c.ticks >= 2 && p.getGameMode() == GameMode.SPECTATOR && p.getSpectatorTarget() != c.camera)
                     p.setSpectatorTarget(c.camera);
-            effects(c);
+        }
+    }
+
+    /** Moves through the plan faster than real time, stopping for a beat on each hit. */
+    private void advance(Cut c) {
+        if (c.freeze > 0) { c.freeze--; return; }
+        float speed = (float) Math.max(0.5, Math.min(4, plugin.getConfig().getDouble("kill-speed", 2.2)));
+        // the walk-off after the body has landed goes by even quicker
+        if (c.age > c.plan.approach + c.style.finish + 24) speed *= 1.3f;
+        c.clock += speed;
+        while (c.age < (int) c.clock) {
+            c.age++;
+            if (c.age >= c.plan.frames.length) return;
+            effects(c);                     // every frame, so no sound or hit gets skipped
+            int t = c.age - c.plan.approach;
+            if (t == c.style.impact || c.style == Weapon.MACE && t == FinisherAnims.MACE_AGAIN) {
+                c.freeze = 3;
+                c.clock = c.age;
+                return;
+            }
         }
     }
 
@@ -311,7 +333,7 @@ final class Finisher implements Listener {
     private void render(Cut c) {
         Timeline.Frame f = c.plan.frames[c.age];
         Quaternionf turn = new Quaternionf().rotationY((float) Math.toRadians(-c.yaw));
-        int blend = c.age == 0 ? 0 : Math.max(0, Math.min(5, plugin.getConfig().getInt("client-interpolation", 2)));
+        int blend = c.age == 0 ? 0 : Math.max(0, Math.min(1, plugin.getConfig().getInt("client-interpolation", 2)));   // snappy
         c.killerPuppet.pose(f.killer, world(c, turn, f.killerFeet), c.yaw + f.killerYaw, blend);
         c.victimPuppet.pose(f.victim, world(c, turn, f.victimFeet), c.yaw + f.victimYaw, blend);
 
